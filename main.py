@@ -1,62 +1,65 @@
 import requests
 from bs4 import BeautifulSoup
+from urllib.parse import urljoin
 
 KEYWORDS = ['дизайн', 'фото', 'web', 'python']
+BASE_URL = 'https://habr.com/ru/articles/'
+HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                  '(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+}
 
-def main():
-    url = 'https://habr.com/ru/articles/'
-    headers = {
-        'User-Agent': (
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-            'AppleWebKit/537.36 (KHTML, like Gecko) '
-            'Chrome/91.0.4472.124 Safari/537.36'
-        )
-    }
+def fetch_and_parse():
+    """Загружает страницу, парсит статьи и возвращает строки для вывода."""
+    try:
+        response = requests.get(BASE_URL, headers=HEADERS, timeout=10)
+        response.raise_for_status()
+    except requests.RequestException as e:
+        return []
 
-    response = requests.get(url, headers=headers)
-    response.raise_for_status()
     soup = BeautifulSoup(response.text, 'html.parser')
 
-    # Пробуем найти все блоки статей – обычно это <article> внутри списка
-    # Иногда они могут быть с классом tm-articles-list__item
-    article_cards = soup.find_all('article')
-    # Если <article> не нашли, попробуем запасной селектор
-    if not article_cards:
-        article_cards = soup.find_all('div', class_='tm-articles-list__item')
-
-    print(f'Найдено карточек статей на странице: {len(article_cards)}')
-
+    # Ищем карточки статей: сначала <article>, потом запасные селекторы
+    cards = soup.select('article.tm-articles-list__item, div.tm-articles-list__item')
     results = []
 
-    for idx, card in enumerate(article_cards, 1):
+    for card in cards:
         # Заголовок и ссылка
-        title_tag = card.find('a', class_='tm-title__link')
+        title_tag = card.select_one('a.tm-title__link') or card.select_one('h2 a')
         if not title_tag:
-            # Иногда заголовок бывает в h2 > a
-            title_tag = card.find('h2').find('a') if card.find('h2') else None
-            if not title_tag:
-                continue
+            continue
         title = title_tag.get_text(strip=True)
-        link = 'https://habr.com' + title_tag['href']
+        raw_href = title_tag.get('href')
+        if not raw_href:
+            continue
+        # Абсолютная ссылка
+        link = urljoin(BASE_URL, raw_href)
 
         # Дата
         time_tag = card.find('time')
-        date_str = time_tag['datetime'][:10] if (time_tag and time_tag.has_attr('datetime')) else 'дата неизвестна'
+        if time_tag and time_tag.has_attr('datetime'):
+            date = time_tag['datetime'][:10]  # YYYY-MM-DD
+        else:
+            date = 'дата неизвестна'
 
-        # Собираем ВЕСЬ текст из превью для проверки ключевых слов
-        # Включаем заголовок, аннотацию, хабы, теги и любой другой текст внутри карточки
-        full_text = card.get_text(separator=' ', strip=True).lower()
+        # Текст превью: ищем блок с классом, содержащим "article-formatted-body"
+        preview_block = card.select_one('[class*="article-formatted-body"]')
+        if preview_block:
+            preview_text = preview_block.get_text(separator=' ', strip=True).lower()
+        else:
+            preview_text = ''
 
-        # Проверяем ключевые слова
-        if any(keyword.lower() in full_text for keyword in KEYWORDS):
-            results.append((date_str, title, link))
+        # Ключевые слова ищем в заголовке и превью (без учёта регистра)
+        search_text = f"{title.lower()} {preview_text}"
+        if any(kw.lower() in search_text for kw in KEYWORDS):
+            results.append(f"{date} – {title} – {link}")
 
-    print(f'Найдено статей по ключевым словам: {len(results)}')
-    for date, title, link in results:
-        print(f"{date} – {title} – {link}")
 
-    if not results:
-        print('Ни одна статья не содержит указанных ключевых слов.')
+
+    return results
 
 if __name__ == '__main__':
-    main()
+    matched = fetch_and_parse()
+    if matched:
+        for line in matched:
+            print(line)
